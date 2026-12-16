@@ -15,6 +15,14 @@ uniform float show_galaxy;
 uniform float show_mill;
 uniform float show_grid;
 uniform float debug_mask;
+uniform float ufo_on;
+uniform float ufo_x;
+uniform float ufo_y;
+uniform float ufo_dir;
+uniform float ghost_on;
+uniform float ghost_x;
+uniform float ghost_y;
+uniform float ghost_dir;
 
 sampler_state lin {
 	Filter   = Linear;
@@ -108,13 +116,91 @@ float4 windmill(float2 uv)
 	return sl + acc * (1.0 - sl.a);
 }
 
+float fill(float d, float soft)
+{
+	return 1.0 - smoothstep(-soft, soft, d);
+}
+
+// Flying saucer, premultiplied RGBA. p is aspect-corrected; +y is down.
+float4 ufo(float2 p)
+{
+	float2 c = float2(ufo_x * aspect, ufo_y + 0.012 * sin(elapsed * 3.0));
+	float2 d = (p - c) / 0.05;
+	float tl = 0.12 * ufo_dir;            // lean into the direction of travel
+	float ct = cos(tl);
+	float st = sin(tl);
+	float2 q = float2(ct * d.x + st * d.y, -st * d.x + ct * d.y);
+	float soft = 0.06;
+
+	// Glow under the saucer.
+	float glowd = length((q - float2(0.0, 0.45)) * float2(0.7, 1.6));
+	float3 glow = float3(0.35, 1.0, 0.6) * exp(-glowd * glowd * 2.0) * 0.45;
+
+	// Glass dome.
+	float dd = length(q - float2(0.0, -0.18)) - 0.6;
+	float da = fill(max(dd, q.y + 0.05), soft);
+	float shine = exp(-length(q - float2(-0.2 * ufo_dir, -0.5)) * 6.0);
+	float3 dcol = lerp(float3(0.25, 0.85, 0.95), float3(0.85, 1.0, 1.0), shine);
+
+	// Saucer hull.
+	float hd = length(q * float2(1.0 / 1.3, 1.0 / 0.34)) - 1.0;
+	float ha = fill(hd * 0.34, soft);
+	float hshade = saturate(0.5 - q.y * 1.4);
+	float3 hcol = lerp(float3(0.20, 0.16, 0.30), float3(0.80, 0.78, 0.90), hshade);
+	hcol += float3(0.9, 0.5, 1.0) * exp(-abs(q.y - 0.02) * 18.0) * 0.5;   // rim
+
+	// Chasing rim lights.
+	float lx = clamp(round(q.x / 0.42), -2.0, 2.0) * 0.42;
+	float ld = length(q - float2(lx, 0.1));
+	float blink = 0.5 + 0.5 * sin(elapsed * 9.0 - lx * 7.0 * ufo_dir);
+	float3 lcol = lerp(float3(1.0, 0.25, 0.8), float3(1.0, 0.9, 0.3), step(0.0, sin(lx * 9.0)));
+	hcol += lcol * fill(ld - 0.1, 0.04) * (0.3 + 1.2 * blink);
+	float3 halo = lcol * exp(-ld * 9.0) * blink * 0.6;
+
+	float a = saturate(ha + da * (1.0 - ha));
+	float3 col = hcol * ha + dcol * da * (1.0 - ha);
+	return float4((col + (glow + halo) * (1.0 - a)) * ufo_on, a * ufo_on);
+}
+
+// Sheet ghost, premultiplied RGBA. p is aspect-corrected; +y is down.
+float4 ghost(float2 p)
+{
+	float2 c = float2(ghost_x * aspect, ghost_y + 0.02 * sin(elapsed * 2.2));
+	float2 q = (p - c) / 0.045;
+	q.x += ghost_dir * 0.3 * max(q.y, 0.0);   // skirt trails behind
+
+	float bottom = 1.6 + 0.16 * sin(q.x * 7.0 - elapsed * 7.0 * ghost_dir);
+	float dh = length(q) - 1.0;
+	float ds = max(abs(q.x) - 1.0, max(-q.y, q.y - bottom));
+	float d = min(dh, ds);
+	float body = fill(d, 0.06);
+
+	float flick = 0.78 + 0.12 * sin(elapsed * 5.0);
+	float3 col = lerp(float3(0.95, 0.97, 1.0), float3(0.70, 0.75, 1.0), saturate(q.y * 0.6));
+
+	// Eyes and mouth look the way it's going.
+	float2 e = q - float2(0.25 * ghost_dir, 0.0);
+	float eye = max(fill(length((e - float2(-0.36, -0.15)) * float2(1.0 / 0.17, 1.0 / 0.27)) - 1.0, 0.15),
+	                fill(length((e - float2(0.36, -0.15)) * float2(1.0 / 0.17, 1.0 / 0.27)) - 1.0, 0.15));
+	float mouth = fill(length((e - float2(0.0, 0.45)) * float2(1.0 / 0.14, 1.0 / 0.2)) - 1.0, 0.15);
+	col = lerp(col, float3(0.08, 0.02, 0.15), max(eye, mouth));
+
+	float a = body * flick;
+	float3 aura = float3(0.6, 0.8, 1.0) * exp(-max(d, 0.0) * 3.5) * 0.35 * (1.0 - body);
+	return float4((col * a + aura) * ghost_on, a * ghost_on);
+}
+
 float3 scene(float2 uv)
 {
 	float2 p = float2(uv.x * aspect, uv.y);
 	float3 col = lerp(sky(uv, p), ground(uv), step(0.62, uv.y));
 	col += float3(0.9, 0.3, 1.0) * exp(-abs(uv.y - 0.62) * 60.0);
 	float4 m = windmill(uv) * show_mill;
-	return m.rgb + col * (1.0 - m.a);
+	col = m.rgb + col * (1.0 - m.a);
+	float4 u = ufo(p);
+	col = u.rgb + col * (1.0 - u.a);
+	float4 g = ghost(p);
+	return g.rgb + col * (1.0 - g.a);
 }
 
 float halo(float2 uv)

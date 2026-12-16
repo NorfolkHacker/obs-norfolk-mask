@@ -40,6 +40,7 @@ purple neon outline around you.
 | Neon outline / colour / width | Glow around your outline |
 | Animation speed | Scene motion (0 = still) |
 | Stars / Galaxy / Windmill / Neon grid | Toggle scene elements |
+| UFO / Ghost | Every 10–30 s a UFO / ghost flies across the sky from a random side at a random height |
 | Debug: show cut-out | Shows the raw person mask |
 
 ## Artwork

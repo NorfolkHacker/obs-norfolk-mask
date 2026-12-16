@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 #include <vector>
 
 #include "frame-grabber.hpp"
@@ -18,6 +19,46 @@ namespace {
 
 constexpr const char *kTag = "[norfolk-hacker-background]";
 constexpr uint32_t kSeg = PersonSegmenter::kInputSize;
+
+// A sprite that crosses the sky every so often, from a random side to the other.
+struct Flyer {
+  float duration;              // seconds to cross the screen (at speed 1)
+  float wait_min, wait_max;    // seconds between crossings
+  float y_min, y_max;          // vertical band, in UV
+  bool active = false;
+  float wait = 2.f;            // first pass shortly after enabling
+  float progress = 0.f;        // 0..1 across the screen
+  float dir = 1.f;             // +1 left-to-right, -1 right-to-left
+  float y = 0.2f;
+
+  void step(bool enabled, float dt, std::mt19937 &rng) {
+    if (!enabled) {
+      active = false;
+      wait = 2.f;
+      return;
+    }
+    if (!active) {
+      wait -= dt;
+      if (wait > 0.f) return;
+      active = true;
+      progress = 0.f;
+      dir = std::bernoulli_distribution(0.5)(rng) ? 1.f : -1.f;
+      y = std::uniform_real_distribution<float>(y_min, y_max)(rng);
+      return;
+    }
+    progress += dt / duration;
+    if (progress >= 1.f) {
+      active = false;
+      wait = std::uniform_real_distribution<float>(wait_min, wait_max)(rng);
+    }
+  }
+
+  // Centre X in UV: fully off-screen at both ends.
+  float x() const {
+    const float t = dir > 0.f ? progress : 1.f - progress;
+    return -0.2f + 1.4f * t;
+  }
+};
 
 struct BackgroundFilter {
   obs_source_t *ctx = nullptr;
@@ -46,7 +87,12 @@ struct BackgroundFilter {
   float outline_width = 2.f;
   float speed = 1.f;
   bool stars = true, galaxy = true, windmill = true, grid = true, debug_mask = false;
+  bool ufo_on = false, ghost_on = false;
   double anim_time = 0.0;
+
+  std::mt19937 rng{std::random_device{}()};
+  Flyer ufo{6.f, 10.f, 30.f, 0.08f, 0.40f};
+  Flyer ghost{9.f, 10.f, 30.f, 0.12f, 0.45f};
 };
 
 const char *bf_get_name(void *) { return "Norfolk Hacker Background"; }
@@ -64,6 +110,8 @@ void bf_update(void *data, obs_data_t *s) {
   f->galaxy = obs_data_get_bool(s, "galaxy");
   f->windmill = obs_data_get_bool(s, "windmill");
   f->grid = obs_data_get_bool(s, "grid");
+  f->ufo_on = obs_data_get_bool(s, "ufo");
+  f->ghost_on = obs_data_get_bool(s, "ghost");
   f->debug_mask = obs_data_get_bool(s, "debug_mask");
 }
 
@@ -79,6 +127,8 @@ void bf_defaults(obs_data_t *s) {
   obs_data_set_default_bool(s, "galaxy", true);
   obs_data_set_default_bool(s, "windmill", true);
   obs_data_set_default_bool(s, "grid", true);
+  obs_data_set_default_bool(s, "ufo", false);
+  obs_data_set_default_bool(s, "ghost", false);
   obs_data_set_default_bool(s, "debug_mask", false);
 }
 
@@ -99,6 +149,8 @@ obs_properties_t *bf_properties(void *data) {
   obs_properties_add_bool(p, "galaxy", "Galaxy");
   obs_properties_add_bool(p, "windmill", "Windmill");
   obs_properties_add_bool(p, "grid", "Neon grid");
+  obs_properties_add_bool(p, "ufo", "UFO");
+  obs_properties_add_bool(p, "ghost", "Ghost");
   obs_properties_add_bool(p, "debug_mask", "Debug: show cut-out");
   return p;
 }
@@ -144,6 +196,9 @@ void bf_destroy(void *data) {
 void bf_tick(void *data, float seconds) {
   auto *f = static_cast<BackgroundFilter *>(data);
   f->anim_time = std::fmod(f->anim_time + static_cast<double>(seconds) * f->speed, 3600.0);
+  const float dt = seconds * f->speed;
+  f->ufo.step(f->ufo_on, dt, f->rng);
+  f->ghost.step(f->ghost_on, dt, f->rng);
 }
 
 void set_float(gs_effect_t *e, const char *name, float v) {
@@ -224,6 +279,14 @@ void bf_render(void *data, gs_effect_t *) {
     set_float(e, "show_mill", (f->windmill && f->mill_ok) ? 1.f : 0.f);
     set_float(e, "show_grid", f->grid ? 1.f : 0.f);
     set_float(e, "debug_mask", f->debug_mask ? 1.f : 0.f);
+    set_float(e, "ufo_on", f->ufo.active ? 1.f : 0.f);
+    set_float(e, "ufo_x", f->ufo.x());
+    set_float(e, "ufo_y", f->ufo.y);
+    set_float(e, "ufo_dir", f->ufo.dir);
+    set_float(e, "ghost_on", f->ghost.active ? 1.f : 0.f);
+    set_float(e, "ghost_x", f->ghost.x());
+    set_float(e, "ghost_y", f->ghost.y);
+    set_float(e, "ghost_dir", f->ghost.dir);
     while (gs_effect_loop(e, "Draw")) gs_draw_sprite(tex, 0, w, h);
   }
 
